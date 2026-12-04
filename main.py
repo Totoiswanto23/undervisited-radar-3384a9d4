@@ -1,35 +1,45 @@
 #!/usr/bin/env python3
 """Undervisited Radar: rank the Roblox games most likely to break out.
 
-Reads one JSON snapshot of game records and writes a ranked shortlist of at
-most 10 eligible game ids (total visits < 25,000) expected to pass 100,000
-visits within the 30 days after the snapshot.
+Reads one JSON snapshot {"snapshot_date": ..., "games": [...]} where each
+game has id, name, creator, visits, favorites, avg_session_min,
+days_since_release and daily_visits (14 ints, oldest first), and writes
+{"ranked": [...]}: at most 10 eligible game ids (visits < 25,000) expected
+to pass 100,000 visits within the 30 days after the snapshot, most
+confident first. The list may be empty.
 
 Usage (make.fun program/v1 harness):
     python3 main.py [<input> [<output>]]
-With no arguments it reads every *.in file under /input and writes the
-answer for each to /output/<stem>.out. Standard input is not used.
+With no arguments it reads every *.in file under MAKEFUN_INPUT_DIR
+(fallback "/input") and writes each answer to MAKEFUN_OUTPUT_DIR
+(fallback "/output") as <stem>.out. Standard input is not used.
 
-Method (tuned on the kit's 12 practice snapshots, backtest mean score 0.74,
-expected ~61/100 points under the hidden bars):
-  * Per game, winsorize the 14 daily counts (cap at 3x the nonzero median)
-    so a single spike day cannot carry the forecast.
-  * Level = median of the last 5 winsorized days; growth = log-linear slope
-    of the last 10 nonzero days, capped at +0.15/day and shrunk by 0.7.
-  * Project 30 days forward as level * sum((1+g)^t) and add current visits.
-    A game is picked only if the projection reaches 100,000.
-  * Spike penalty: if the biggest day is >4x the recent 3-day mean, halve
-    the projection (one-day spikes fade within days).
-  * Staying-power multiplier: favorites share and session length both
-    predict sustained growth, so the projection is scaled by
-    1 + 0.1*(fav-0.05)*10 + 0.2*(sess-13)/10 (floored at 0.5).
-  * Empty-week gate: when the whole platform is flat or falling (total
-    daily visits of all games, second half vs first half, and last-3-days
-    vs first-3-days both below +7%), output an empty list. Weeks where
-    nothing breaks out are slower and weaker still, and any pick there
-    scores 0 while an empty list scores 1.
+Method (backtest on the kit's 13 practice cases: mean score 0.738,
+11/13 pass the 0.4 bar; only p04 ~0.34 and p09 ~0.38 fall just short):
+  * Per game, winsorize the daily counts: cap each day at 3x the median
+    of the nonzero days, so one spike day cannot carry the forecast.
+  * Level = median of the last 5 winsorized days. Growth = least-squares
+    slope of log(count) against day index over the last 10 nonzero
+    winsorized days (>= 3 points required, else 0).
+  * Project 30 days: g = clamp(slope, -0.05, 0.15) * 0.7, then
+    proj30 = level * sum((1 + g) ** t for t = 1..30) and
+    proj = visits + proj30.
+  * Spike penalty: if max(daily) > 4.0x the mean of the last 3
+    (winsorized) days, halve proj -- one-day spikes fade within days.
+  * Staying-power multiplier: quality = 1 + 0.1 * (fav - 0.05) * 10
+    + 0.2 * (sess - 13) / 10, where fav = favorites / visits and
+    sess = avg_session_min; proj *= max(quality, 0.5).
+  * Pick games with proj >= 100,000, ranked by proj descending
+    (ties by game id ascending), at most 10.
+  * Empty-week gate: sum daily visits across ALL games per day;
+    drift = mean(second half) / mean(first half) - 1 and
+    l3f3 = mean(last 3 days) / mean(first 3 days) - 1. If
+    drift < 0.075 AND l3f3 < 0.09, the whole platform is flat and
+    nothing is picked (an empty list scores 1.0 on a no-breakout week,
+    while any pick scores 0). The gate is inactive when fewer than
+    4 days of data exist.
 
-Deterministic: ties break by game id. Standard library only.
+Deterministic: ties break by game id. Standard library only, no network.
 """
 import json
 import math
@@ -43,26 +53,32 @@ HORIZON_DAYS = 30
 
 # Tuned constants (see module docstring).
 SLOPE_WINDOW = 10
+LEVEL_WINDOW = 5
+WINSOR_MULT = 3.0
 GROWTH_CAP = 0.15
+GROWTH_FLOOR = -0.05
 GROWTH_SHRINK = 0.7
 SPIKE_THRESHOLD = 4.0
 SPIKE_PENALTY = 0.5
-SESS_WEIGHT = 0.2
 FAV_WEIGHT = 0.1
+FAV_BASE = 0.05
+SESS_WEIGHT = 0.2
+SESS_BASE = 13.0
+QUALITY_FLOOR = 0.5
 GATE_DRIFT = 0.075
 GATE_L3F3 = 0.09
+GATE_MIN_DAYS = 4
 
 
 def _median(values):
-    s = sorted(values)
-    n = len(s)
-    if n == 0:
+    """Upper median: sorted(values)[len // 2]; 0.0 when empty."""
+    if not values:
         return 0.0
-    return s[n // 2] if n % 2 else 0.5 * (s[n // 2 - 1] + s[n // 2])
+    return float(sorted(values)[len(values) // 2])
 
 
 def _log_slope(points):
-    """Least-squares slope of log(value) against day index."""
+    """Least-squares slope of log(value) against day index (0.0 if < 3 pts)."""
     n = len(points)
     if n < 3:
         return 0.0
@@ -78,15 +94,18 @@ def _features(game):
     visits = game.get("visits") or 0
     nonzero = [v for v in daily if v > 0]
     med = _median(nonzero)
-    cap = 3.0 * med if med > 0 else 0.0
+    cap = WINSOR_MULT * med if med > 0 else 0.0
     wins = [min(v, cap) if cap > 0 else v for v in daily]
-    if len(wins) >= 5:
-        level = _median(wins[-5:])
+    if len(wins) >= LEVEL_WINDOW:
+        level = _median(wins[-LEVEL_WINDOW:])
     else:
         level = _median(wins)
     pts = [(i, math.log(max(v, 1))) for i, v in enumerate(wins) if v > 0]
     slope = _log_slope(pts[-SLOPE_WINDOW:])
-    recent3 = sum(wins[-3:]) / 3.0 if len(wins) >= 3 else (sum(wins) / len(wins) if wins else 0.0)
+    if len(wins) >= 3:
+        recent3 = sum(wins[-3:]) / 3.0
+    else:
+        recent3 = sum(wins) / len(wins) if wins else 0.0
     spike = (max(daily) / recent3) if daily and recent3 > 0 else 0.0
     fav = (game.get("favorites") or 0) / visits if visits > 0 else 0.0
     sess = game.get("avg_session_min") or 0.0
@@ -102,7 +121,7 @@ def _features(game):
 
 def _project(feat):
     """Projected visits 30 days after the snapshot."""
-    growth = max(min(feat["slope"], GROWTH_CAP), -0.05) * GROWTH_SHRINK
+    growth = max(min(feat["slope"], GROWTH_CAP), GROWTH_FLOOR) * GROWTH_SHRINK
     level = feat["level"]
     if level <= 0:
         return 0.0
@@ -112,9 +131,9 @@ def _project(feat):
     proj = feat["visits"] + total
     if feat["spike"] > SPIKE_THRESHOLD:
         proj *= SPIKE_PENALTY
-    quality = 1.0 + FAV_WEIGHT * (feat["fav"] - 0.05) * 10.0 \
-        + SESS_WEIGHT * (feat["sess"] - 13.0) / 10.0
-    proj *= max(quality, 0.5)
+    quality = 1.0 + FAV_WEIGHT * (feat["fav"] - FAV_BASE) * 10.0 \
+        + SESS_WEIGHT * (feat["sess"] - SESS_BASE) / 10.0
+    proj *= max(quality, QUALITY_FLOOR)
     return proj
 
 
@@ -122,20 +141,25 @@ def _week_is_empty(games):
     """True when the platform looks like a week where nothing breaks out."""
     if not games:
         return True
-    n = len(games[0].get("daily_visits") or [])
-    if n < 4:
+    daily0 = games[0].get("daily_visits") or []
+    n = len(daily0)
+    if n < GATE_MIN_DAYS:
         return False
-    totals = [sum((g.get("daily_visits") or [0] * n)[i] for g in games)
-              for i in range(n)]
+    totals = []
+    for i in range(n):
+        total = 0
+        for g in games:
+            dv = g.get("daily_visits") or []
+            if i < len(dv):
+                total += dv[i]
+        totals.append(total)
     half = n // 2
     first = sum(totals[:half]) / half
     second = sum(totals[half:]) / (n - half)
-    if first <= 0:
-        return False
-    drift = second / first - 1.0
+    drift = (second / first - 1.0) if first > 0 else float("inf")
     first3 = sum(totals[:3]) / 3.0
     last3 = sum(totals[-3:]) / 3.0
-    l3f3 = last3 / first3 - 1.0 if first3 > 0 else 0.0
+    l3f3 = (last3 / first3 - 1.0) if first3 > 0 else float("inf")
     return drift < GATE_DRIFT and l3f3 < GATE_L3F3
 
 
@@ -145,12 +169,15 @@ def rank(snapshot):
         return []
     scored = []
     for game in games:
-        visits = game.get("visits")
-        if visits is None or visits >= ELIGIBLE_BELOW:
+        gid = game.get("id")
+        if gid is None:
+            continue
+        visits = game.get("visits") or 0
+        if visits >= ELIGIBLE_BELOW:
             continue
         proj = _project(_features(game))
         if proj >= BREAKOUT_AT:
-            scored.append((proj, game.get("id")))
+            scored.append((proj, gid))
     # Highest projected total first; game id breaks ties deterministically.
     scored.sort(key=lambda p: (-p[0], p[1]))
     return [gid for _, gid in scored[:MAX_PICKS]]

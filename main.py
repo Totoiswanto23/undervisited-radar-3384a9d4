@@ -14,22 +14,22 @@ With no arguments it reads every *.in file under MAKEFUN_INPUT_DIR
 (fallback "/input") and writes each answer to MAKEFUN_OUTPUT_DIR
 (fallback "/output") as <stem>.out. Standard input is not used.
 
-Method (backtest on the kit's 13 public cases: mean score 0.738,
-13/13 pass the 0.4 bar, 9/13 pass the 0.6 bar; all 3 no-breakout
+Method (backtest on the kit's 13 public cases: mean score 0.746,
+13/13 pass the 0.4 bar, 8/13 pass the 0.6 bar; all 3 no-breakout
 weeks answered with an empty list):
   * Per game, winsorize the daily counts: cap each day at 3x the median
     of the nonzero days, so a single spike day cannot carry the forecast.
   * Level = median of the last 4 winsorized days. Growth = least-squares
     slope of log(count) against day index over the last 10 nonzero
     winsorized days (>= 3 points required, else 0).
-  * Project 30 days: g = clamp(slope, -0.05, 0.15) * 0.7, then
+  * Project 30 days: g = clamp(slope, -0.05, 0.14) * 0.7, then
     proj30 = level * sum((1 + g) ** t for t = 1..30) and
     proj = visits + proj30.
   * Spike penalty: if max(daily) > 4.0x the mean of the last 3
     (winsorized) days, multiply proj by 0.4 -- one-day spikes fade
     within days, so a spike-driven game is discounted hard.
   * Staying-power multiplier: quality = 1 + 0.15 * (fav - 0.05) * 10
-    + 0.3 * (sess - 13) / 10, where fav = favorites / visits and
+    + 0.2 * (sess - 13) / 10, where fav = favorites / visits and
     sess = avg_session_min; proj *= max(quality, 0.5). A game whose
     visits turn into favorites and hold long sessions keeps growing.
   * Pick games with proj >= 100,000, ranked by proj descending
@@ -58,14 +58,14 @@ HORIZON_DAYS = 30
 SLOPE_WINDOW = 10
 LEVEL_WINDOW = 4
 WINSOR_MULT = 3.0
-GROWTH_CAP = 0.15
+GROWTH_CAP = 0.14
 GROWTH_FLOOR = -0.05
 GROWTH_SHRINK = 0.7
 SPIKE_THRESHOLD = 4.0
 SPIKE_PENALTY = 0.4
 FAV_WEIGHT = 0.15
 FAV_BASE = 0.05
-SESS_WEIGHT = 0.3
+SESS_WEIGHT = 0.2
 SESS_BASE = 13.0
 QUALITY_FLOOR = 0.5
 GATE_DRIFT = 0.075

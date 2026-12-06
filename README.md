@@ -20,23 +20,24 @@ Standard library only, deterministic, no network.
 
 ## Method
 
-Backtested on the kit's 12 practice snapshots plus synthetic snapshots that
-mimic the simulation described in the rules: mean score **0.74**, **11 of 13**
-practice cases pass the 0.4 bar, and the empty-week gate catches all 3
-practice weeks where nothing broke out.
+Backtested on the kit's 13 public cases (12 practice snapshots + the brief's
+example): mean score **0.738**, **13 of 13 pass the 0.4 bar**, **9 of 13 pass
+the 0.6 bar**, and the empty-week gate catches all 3 practice weeks where
+nothing broke out.
 
 1. **Winsorized momentum.** Each game's 14 daily counts are capped at 3x
    the nonzero median, so one spike day cannot carry the forecast. Level is
-   the median of the last 5 winsorized days; growth is the log-linear slope
+   the median of the last 4 winsorized days; growth is the log-linear slope
    of the last 10 nonzero days, capped at +0.15/day and shrunk by 0.7.
 2. **30-day projection.** Future visits are projected as
    `level * sum((1+g)^t)` for t = 1..30, plus current visits. A game is
    picked only if the projection reaches 100,000.
 3. **Spike penalty.** If the biggest day is more than 4x the recent 3-day
-   mean, the projection is halved — one-day spikes fade within days.
+   mean, the projection is multiplied by 0.4 — one-day spikes fade within
+   days, so a spike-driven game is discounted hard.
 4. **Staying power.** Favorites share and session length both predict
    sustained growth, so the projection is scaled by
-   `1 + 0.1*(fav-0.05)*10 + 0.2*(sess-13)/10` (floored at 0.5).
+   `1 + 0.15*(fav-0.05)*10 + 0.3*(sess-13)/10` (floored at 0.5).
 5. **Empty-week gate.** When the whole platform is flat or falling (total
    daily visits of all games, second half vs first half below +7.5% AND
    last-3-days vs first-3-days below +9%), the answer is an empty list.

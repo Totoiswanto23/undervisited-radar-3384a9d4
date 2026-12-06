@@ -21,7 +21,7 @@ Standard library only, deterministic, no network.
 ## Method
 
 Backtested on the kit's 13 public cases (12 practice snapshots + the brief's
-example): mean score **0.746**, **13 of 13 pass the 0.4 bar**, **8 of 13 pass
+example): mean score **0.752**, **13 of 13 pass the 0.4 bar**, **8 of 13 pass
 the 0.6 bar**, and the empty-week gate catches all 3 practice weeks where
 nothing broke out.
 
@@ -37,7 +37,7 @@ nothing broke out.
    days, so a spike-driven game is discounted hard.
 4. **Staying power.** Favorites share and session length both predict
    sustained growth, so the projection is scaled by
-   `1 + 0.15*(fav-0.05)*10 + 0.2*(sess-13)/10` (floored at 0.5).
+   `1 + 0.15*(fav-0.05)*10 + 0.15*(sess-13)/10` (floored at 0.5).
 5. **Empty-week gate.** When the whole platform is flat or falling (total
    daily visits of all games, second half vs first half below +7.5% AND
    last-3-days vs first-3-days below +9%), the answer is an empty list.
